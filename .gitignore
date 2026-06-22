@@ -1,0 +1,16 @@
+data*/
+assets/
+CAGE_results/
+
+__pycache__
+bin/
+data/
+
+src/
+
+output*
+logs/
+
+node_modules/
+
+tools/
