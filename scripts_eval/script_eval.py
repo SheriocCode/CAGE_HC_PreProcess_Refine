@@ -1,5 +1,5 @@
 import argparse
-from Eval.Evaluator import  Evaluator_SceneCAD
+from Evaluator import  Evaluator_SceneCAD
 import numpy as np
 import os
 from pathlib import Path
@@ -40,7 +40,7 @@ def normalize_polygons_float(gt_polygons, pred_polygons, corner_metric_dis=0.05,
         normalized_pred_polygons.append(norm_poly.astype(np.float32))
     
     corner_metric_dis = corner_metric_dis / scale * size
-    return normalized_gt_polygons, normalized_pred_polygons, corner_metric_dis, scale
+    return normalized_gt_polygons, normalized_pred_polygons, corner_metric_dis, scale, min_x, min_y
 
 # 读取obj文件，v开头表示顶点，f开头表示面
 def read_obj(file_path):
@@ -97,13 +97,16 @@ def read_obj_as_real_floorplan(obj_path, matrix_path, z=0):
     real_vertices = transform_vertices_to_real_floorplan(vertices, rotation, z=z)
     return real_vertices, faces, polygons_from_vertices_faces(real_vertices, faces)
 
-def evaluate_polygons(gt_polygons, pred_polygons, threshold=0.02, size=2560):
-    gt_polygons, pred_polygons, corner_metric_dis, scale = normalize_polygons_float(gt_polygons, pred_polygons, threshold, size=size)
+def evaluate_polygons(gt_polygons, pred_polygons, threshold=0.02, size=2560, match_output_path=None):
+    gt_polygons, pred_polygons, corner_metric_dis, scale, offset_x, offset_y = normalize_polygons_float(gt_polygons, pred_polygons, threshold, size=size)
     evaluator = Evaluator_SceneCAD()
     if (corner_metric_dis < 1):
         corner_metric_dis = 1
     return evaluator.get_quantitative_float(gt_polys=gt_polygons, pred_polys=pred_polygons, scale=scale,
-                                           ignore_mask_region=None, img_size=(size, size), corner_metric_dis=corner_metric_dis)
+                                           ignore_mask_region=None, img_size=(size, size),
+                                           corner_metric_dis=corner_metric_dis,
+                                           threshold_original=threshold, match_output_path=match_output_path,
+                                           offset_x=offset_x, offset_y=offset_y)
 
 # gt:xx.obj pred:xx.obj
 def evaluate_models(ground_truth_model_path, predicted_model_path, threshold=0.02, size=2560):
@@ -122,7 +125,7 @@ def evaluate_models(ground_truth_model_path, predicted_model_path, threshold=0.0
     
     return results
 
-def evaluate_models_with_optional_transform(ground_truth_model_path, predicted_model_path, matrix_path=None, threshold=0.02, size=2560):
+def evaluate_models_with_optional_transform(ground_truth_model_path, predicted_model_path, matrix_path=None, threshold=0.02, size=2560, match_output_path=None):
     """
     评估单个预测 OBJ。
 
@@ -135,7 +138,7 @@ def evaluate_models_with_optional_transform(ground_truth_model_path, predicted_m
         _, _, pred_polygons = read_obj_as_real_floorplan(predicted_model_path, matrix_path)
     else:
         _, _, pred_polygons = read_obj(predicted_model_path)
-    return evaluate_polygons(gt_polygons, pred_polygons, threshold=threshold, size=size)
+    return evaluate_polygons(gt_polygons, pred_polygons, threshold=threshold, size=size, match_output_path=match_output_path)
 
 # gt:xx.json pred:xx.obj
 # def evaluate_models_by_json(gt_path, pred_path, size=256):
@@ -196,12 +199,13 @@ def evaluate_refine_floorplan(gt_dir, cage_refine_dir, threshold=0.02, size=256,
             print(f"refine/{metric}: {avg_refine}")
         f.write("\n")
 
-def evaluate_pred_floorplan(gt_dir, pred_dir, matrix_dir=None, threshold=0.02, size=256, out_file="eval.txt"):
+def evaluate_pred_floorplan(gt_dir, pred_dir, matrix_dir=None, threshold=0.02, size=256, out_file="eval.txt", match_output_dir=None):
     """
     直接评估 cage_pred 预测结果，不经过 CAGERefine。
 
     pred_dir: cage_pred OBJ 目录，文件名形如 {sample}.obj。
     matrix_dir: 可选 R 矩阵目录，提供 {sample}.txt 时会先执行 real_floorplan 坐标变换。
+    match_output_dir: 可选，若提供则在 {match_output_dir}/{sample}.json 导出每场景的顶点匹配详情。
     """
     print(f'args size: {size}')
     out_dir = os.path.dirname(out_file)
@@ -211,12 +215,17 @@ def evaluate_pred_floorplan(gt_dir, pred_dir, matrix_dir=None, threshold=0.02, s
     with open(out_file, "w") as f:
         f.write("")
 
+    # 如果提供了 match_output_dir，确保 pred 子目录存在
+    if match_output_dir:
+        os.makedirs(match_output_dir, exist_ok=True)
+
     pred_sum = {}
     num = 0
     for obj_path in sorted(Path(pred_dir).glob("*.obj")):
         filename = obj_path.stem
         gt_path = os.path.join(gt_dir, f"{filename}_GT.obj")
         matrix_path = os.path.join(matrix_dir, f"{filename}.txt") if matrix_dir else None
+        json_path = os.path.join(match_output_dir, f"{filename}.json") if match_output_dir else None
         try:
             if not os.path.exists(gt_path):
                 raise FileNotFoundError(f"GT file missing: {gt_path}")
@@ -225,7 +234,8 @@ def evaluate_pred_floorplan(gt_dir, pred_dir, matrix_dir=None, threshold=0.02, s
 
             print(f"Evaluating {filename}...")
             pred_res = evaluate_models_with_optional_transform(gt_path, str(obj_path), matrix_path=matrix_path,
-                                                              threshold=threshold, size=size)
+                                                              threshold=threshold, size=size,
+                                                              match_output_path=json_path)
             pred_sum = {k: pred_sum.get(k, 0) + v for k, v in pred_res.items()}
             with open(out_file, "a") as f:
                 f.write(f"Evaluation Results for {filename}:\n")
@@ -247,14 +257,15 @@ def evaluate_pred_floorplan(gt_dir, pred_dir, matrix_dir=None, threshold=0.02, s
             print(f"pred/{metric}: {avg_pred}")
         f.write("\n")
 
-def evaluate_floorplan(gt_dir, pred_dir, threshold=0.02, size=256, out_file="eval.txt", mode="auto", matrix_dir=None):
+def evaluate_floorplan(gt_dir, pred_dir, threshold=0.02, size=256, out_file="eval.txt", mode="auto", matrix_dir=None, match_output_dir=None):
     """兼容入口：mode=refine 评估 origin/res；mode=pred 直接评估 cage_pred。"""
     if mode == "auto":
         has_obj = any(Path(pred_dir).glob("*.obj"))
         mode = "pred" if has_obj else "refine"
 
     if mode == "pred":
-        evaluate_pred_floorplan(gt_dir, pred_dir, matrix_dir=matrix_dir, threshold=threshold, size=size, out_file=out_file)
+        evaluate_pred_floorplan(gt_dir, pred_dir, matrix_dir=matrix_dir, threshold=threshold, size=size,
+                                out_file=out_file, match_output_dir=match_output_dir)
     elif mode == "refine":
         evaluate_refine_floorplan(gt_dir, pred_dir, threshold=threshold, size=size, out_file=out_file)
     else:
@@ -274,6 +285,8 @@ def main_arg():
                         help="评估模式：refine 读取 refine/{name}/res/origin.obj 和 res.obj；pred 直接读取 cage_pred/*.obj")
     parser.add_argument("--matrix_dir", type=str, default=None,
                         help="pred 模式下可选的矩阵目录 R，用于将 cage_pred 坐标转换到 real_floorplan 坐标系")
+    parser.add_argument("--match_output_dir", type=str, default=None,
+                        help="可选的顶点匹配 JSON 输出目录，每场景生成 {name}.json")
 
     args = parser.parse_args()
     print("====== Arguments ======")
@@ -282,7 +295,8 @@ def main_arg():
     print("======================")
     
     evaluate_floorplan(args.gt_dir, args.pred_dir, threshold=args.threshold, size=args.size,
-                       out_file=args.out_file, mode=args.mode, matrix_dir=args.matrix_dir)
+                       out_file=args.out_file, mode=args.mode, matrix_dir=args.matrix_dir,
+                       match_output_dir=args.match_output_dir)
 
 if __name__ == '__main__':
     # main()

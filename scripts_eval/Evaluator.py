@@ -4,6 +4,7 @@ This is a hack implementation for evaluation on SceneCAD
 Mostly copy-paste from Evaluator.py (from MonteFloor) with small modification
 """
 
+import json
 import os
 import torch
 import matplotlib.pyplot as plt
@@ -32,6 +33,12 @@ class Evaluator_SceneCAD():
         """
         Float precision version of get_quantitative.
         IoU matching is still done via rasterization (masks), but Corner and Angle metrics use float coordinates.
+
+        Args:
+            threshold_original: 原始阈值（真实世界单位，如 0.02 表示 2cm），用于导出 JSON 时记录。
+            match_output_path: 若不为 None，将顶点匹配详情导出为 JSON 文件到此路径。
+            offset_x: 归一化前减去的 min_x，用于反归一化回原始世界坐标。
+            offset_y: 归一化前减去的 min_y。
         """
         
         # 内部函数：计算房间有效性（主要用于检测预测是否重叠）
@@ -67,38 +74,68 @@ class Evaluator_SceneCAD():
         def get_corner_metric():
             room_corners_metric = []
             corner_dis = 0
+            corner_match_details = []  # 每个房间对的顶点匹配详情
 
             for pred_poly_ind, gt_poly_ind in enumerate(pred2gt_indices):
                 p_poly = pred_polys[pred_poly_ind]
-
                 p_poly_corner_metrics = [False] * p_poly.shape[0]
+
+                room_info = {
+                    "pred_index": pred_poly_ind,
+                    "gt_index": gt_poly_ind if gt_poly_ind != -1 else None,
+                    "room_valid": False,
+                    "gt_vertices": [],
+                    "pred_vertices": p_poly.tolist(),
+                    "gt_to_pred_matches": [],
+                    "pred_vertex_matched": [False] * p_poly.shape[0],
+                }
                 
                 # 如果房间本身无效（重叠或未匹配），则所有角点均无效
                 if not room_metric[pred_poly_ind]:
                     room_corners_metric += p_poly_corner_metrics
+                    corner_match_details.append(room_info)
                     continue
 
+                room_info["room_valid"] = True
                 gt_poly = gt_polys[gt_poly_ind]
+                room_info["gt_vertices"] = gt_poly.tolist()
 
                 # 对 GT 的每个角点，寻找最近的 Pred 角点
                 # 这里使用的是 float32 的 np.linalg.norm，精度更高
-                for v in gt_poly:
+                for v_idx, v in enumerate(gt_poly):
                     v_dists = np.linalg.norm(v[None,:] - p_poly, axis=1, ord=2)
                     v_min_dist_ind = np.argmin(v_dists)
-                    v_min_dist = v_dists[v_min_dist_ind]
+                    v_min_dist = float(v_dists[v_min_dist_ind])
+
+                    match_entry = {
+                        "gt_vertex_idx": v_idx,
+                        "gt_vertex": v.tolist(),
+                        "nearest_pred_idx": int(v_min_dist_ind),
+                        "nearest_pred_vertex": p_poly[v_min_dist_ind].tolist(),
+                        "distance": v_min_dist,
+                    }
 
                     if not p_poly_corner_metrics[v_min_dist_ind]:
                         # corner_metric_dis 依然生效，但比较的是浮点距离
                         v_tp = v_min_dist <= corner_metric_dis
                         p_poly_corner_metrics[v_min_dist_ind] = v_tp
+                        match_entry["matched"] = bool(v_tp)
+                        room_info["pred_vertex_matched"][v_min_dist_ind] = bool(v_tp)
                         if v_tp:
                             corner_dis += v_min_dist
                         else:
                             corner_dis += 0.5
+                    else:
+                        # 该 pred 顶点已被前面的 GT 顶点占用
+                        match_entry["matched"] = False
+                        match_entry["skipped"] = True
+
+                    room_info["gt_to_pred_matches"].append(match_entry)
 
                 room_corners_metric += p_poly_corner_metrics
+                corner_match_details.append(room_info)
 
-            return room_corners_metric, corner_dis
+            return room_corners_metric, corner_dis, corner_match_details
 
         # 内部函数：角度度量 (直接使用 float 坐标)
         def get_angle_metric():
@@ -323,7 +360,7 @@ class Evaluator_SceneCAD():
             room_metric_rec = 0
 
         # 计算 Corner Metric (使用 Float)
-        corner_metric, corner_dis = get_corner_metric()
+        corner_metric, corner_dis, corner_match_details = get_corner_metric()
         pred_corners_n = sum([poly.shape[0] for poly in pred_polys])
         gt_corners_n = sum([poly.shape[0] for poly in gt_polys])
         print("corner_metric:", corner_metric)
@@ -363,6 +400,39 @@ class Evaluator_SceneCAD():
             'angles_prec': angles_metric_prec,
             'angles_rec': angles_metric_rec,
         }
+
+        # ---- 导出顶点匹配详情 JSON ----
+        if match_output_path is not None:
+            match_data = {
+                "threshold": threshold_original,
+                "scale": float(scale),
+                "size": int(img_size[0]),
+                "offset_x": float(offset_x) if offset_x is not None else None,
+                "offset_y": float(offset_y) if offset_y is not None else None,
+                "corner_metric_dis_pixels": float(corner_metric_dis),
+                "corner_metric_thresh": float(corner_metric_thresh),
+                "angle_metric_thresh": float(angle_metric_thresh),
+                "num_gt_rooms": len(gt_polys),
+                "num_pred_rooms": len(pred_polys),
+                "gt2pred_indices": [int(i) for i in gt2pred_indices],
+                "pred2gt_indices": [int(i) for i in pred2gt_indices],
+                "iou_global": float(best_iou_global),
+                "room_metrics": [bool(r) for r in room_metric],
+                "corner_match_details": corner_match_details,
+                "result_summary": {
+                    "room_iou": float(best_iou_global),
+                    "room_prec": float(room_metric_prec),
+                    "room_rec": float(room_metric_rec),
+                    "corner_prec": float(corner_metric_prec),
+                    "corner_rec": float(corner_metric_rec),
+                    "corner_dis": float(corner_dis),
+                    "angles_prec": float(angles_metric_prec),
+                    "angles_rec": float(angles_metric_rec),
+                },
+            }
+            os.makedirs(os.path.dirname(os.path.abspath(match_output_path)), exist_ok=True)
+            with open(match_output_path, 'w', encoding='utf-8') as jf:
+                json.dump(match_data, jf, indent=2, ensure_ascii=False)
         
         return result_dict
 
