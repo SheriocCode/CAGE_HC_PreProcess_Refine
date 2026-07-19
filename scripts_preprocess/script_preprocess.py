@@ -1,7 +1,7 @@
 import subprocess
 import logging
 from pathlib import Path
-from PreProcess.merge_json import merge_coco
+from merge_json import merge_coco
 
 LOG_FILE = Path("./preprocess.log")  # 日志文件路径
 LOG_FILE.parent.mkdir(parents=True, exist_ok=True)  # 自动创建 logs 文件夹
@@ -25,10 +25,10 @@ def run_preprocess(exe, las, json, out, img_size):
 
 def main():
     # 路径配置
-    LAS_DIR = Path("./data/las")
-    JSON_DIR = Path("./data/json")
-    OUTPUT_DIR = Path("./data_512")
-    EXECUTABLE = Path("./bin/PreProcess_size.exe")
+    LAS_DIR = Path("../data/las")
+    JSON_DIR = Path("../data/json")
+    OUTPUT_DIR = Path("../data_512")
+    EXECUTABLE = Path("../bin/PreProcess_size.exe")
     IMG_SIZE = 512
 
     # 批量处理

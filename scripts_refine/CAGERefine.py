@@ -25,7 +25,7 @@ class CAGERefine:
 
         try:
             # 调用可执行文件
-            result = subprocess.run(command, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            result = subprocess.run(command, check=True)
             print("CAGERefine completed successfully.")
             # print("Output:", result.stdout.decode())
         except subprocess.CalledProcessError as e:

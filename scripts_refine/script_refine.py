@@ -5,7 +5,7 @@ import argparse
 import numpy as np
 from pathlib import Path
 
-from Refine.CAGERefine import CAGERefine
+from CAGERefine import CAGERefine
 
 logger = logging.getLogger(__name__)
 
@@ -19,7 +19,6 @@ def setup_logging(output_dir):
         datefmt='%H:%M:%S',
         handlers=[
             logging.StreamHandler(sys.stdout),
-            logging.FileHandler(log_file, mode='w', encoding='utf-8')
         ]
     )
 
@@ -162,7 +161,7 @@ def main():
     # 批处理生成真实平面图
     batch_process(CAGE_PRED, LAS_DIR, MATRIX_DIR, real_floorplan_dir)
 
-    # 调用 CAGERefine
+    # # 调用 CAGERefine
     cage_refine = CAGERefine(CAGE_REFINE_EXECUTABLE)
     for obj_file in Path(real_floorplan_dir).glob("*_real_floorplan.obj"):
         filename = obj_file.stem.replace("_real_floorplan", "")
