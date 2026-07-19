@@ -109,7 +109,7 @@ def evaluate_polygons(gt_polygons, pred_polygons, threshold=0.02, size=2560, mat
                                            offset_x=offset_x, offset_y=offset_y)
 
 # gt:xx.obj pred:xx.obj
-def evaluate_models(ground_truth_model_path, predicted_model_path, threshold=0.02, size=2560):
+def evaluate_models(ground_truth_model_path, predicted_model_path, threshold=0.02, size=2560, match_output_path=None):
     # 读取预测模型和真实模型
     pred_vertices, pred_faces, pred_polygons = read_obj(predicted_model_path)
     gt_vertices, gt_faces, gt_polygons = read_obj(ground_truth_model_path)
@@ -118,7 +118,7 @@ def evaluate_models(ground_truth_model_path, predicted_model_path, threshold=0.0
     # pred_polygons = [poly * 1000 for poly in pred_polygons]
     # gt_polygons = [poly * 1000 for poly in gt_polygons]
     # 计算评估指标
-    results = evaluate_polygons(gt_polygons, pred_polygons, threshold=threshold, size=size)
+    results = evaluate_polygons(gt_polygons, pred_polygons, threshold=threshold, size=size, match_output_path=match_output_path)
     # print("Evaluation Results:")
     # for metric, value in results.items():
     #     print(f"{metric}: {value}")
@@ -151,11 +151,18 @@ def write_metric_block(f, title, results_by_name):
         f.write(f"{metric}: {value}\n")
     f.write("\n")
 
-def evaluate_refine_floorplan(gt_dir, cage_refine_dir, threshold=0.02, size=256, out_file="eval.txt"):
+def evaluate_refine_floorplan(gt_dir, cage_refine_dir, threshold=0.02, size=256, out_file="eval.txt", match_output_dir=None):
     print(f'args size: {size}')
     out_dir = os.path.dirname(out_file)
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
+
+    # 如果提供了 match_output_dir，确保 origin/ 和 refined/ 子目录存在
+    if match_output_dir:
+        match_origin_dir = os.path.join(match_output_dir, "origin")
+        match_refined_dir = os.path.join(match_output_dir, "refined")
+        os.makedirs(match_origin_dir, exist_ok=True)
+        os.makedirs(match_refined_dir, exist_ok=True)
 
     # 清空eval文件
     with open(out_file, "w") as f:
@@ -169,8 +176,12 @@ def evaluate_refine_floorplan(gt_dir, cage_refine_dir, threshold=0.02, size=256,
         if os.path.isdir(os.path.join(cage_refine_dir, filename)):
             try:
                 print(f"Evaluating {filename}...")
-                origin_res = evaluate_models(f"{gt_dir}/{filename}_GT.obj", f"{cage_refine_dir}/{filename}/res/origin.obj",threshold=threshold, size=size)
-                refine_res = evaluate_models(f"{gt_dir}/{filename}_GT.obj", f"{cage_refine_dir}/{filename}/res/res.obj",threshold=threshold, size=size)
+                origin_json_path = os.path.join(match_origin_dir, f"{filename}.json") if match_output_dir else None
+                refined_json_path = os.path.join(match_refined_dir, f"{filename}.json") if match_output_dir else None
+                origin_res = evaluate_models(f"{gt_dir}/{filename}_GT.obj", f"{cage_refine_dir}/{filename}/res/origin.obj",
+                                             threshold=threshold, size=size, match_output_path=origin_json_path)
+                refine_res = evaluate_models(f"{gt_dir}/{filename}_GT.obj", f"{cage_refine_dir}/{filename}/res/res.obj",
+                                             threshold=threshold, size=size, match_output_path=refined_json_path)
                 origin_sum = {k: origin_sum.get(k, 0) + v for k, v in origin_res.items()}
                 refine_sum = {k: refine_sum.get(k, 0) + v for k, v in refine_res.items()}
                 # 将结果写入文件
@@ -267,7 +278,8 @@ def evaluate_floorplan(gt_dir, pred_dir, threshold=0.02, size=256, out_file="eva
         evaluate_pred_floorplan(gt_dir, pred_dir, matrix_dir=matrix_dir, threshold=threshold, size=size,
                                 out_file=out_file, match_output_dir=match_output_dir)
     elif mode == "refine":
-        evaluate_refine_floorplan(gt_dir, pred_dir, threshold=threshold, size=size, out_file=out_file)
+        evaluate_refine_floorplan(gt_dir, pred_dir, threshold=threshold, size=size,
+                                  out_file=out_file, match_output_dir=match_output_dir)
     else:
         raise ValueError(f"Unsupported eval mode: {mode}")
 
